@@ -157,3 +157,52 @@ export function createConversationHistory(config: Config): ConversationHistory
 - Add tests for SQLite history and pooling logic
 - Verify no memory leaks in pooling timers
 - Ensure rate limiter works correctly with pooled requests
+
+---
+
+# bot-template v2 Plan: single-message streaming replies
+
+## Root cause
+In `src/index.ts`, both `flush()` closures (the pooled `processPool` path ~line 93 and
+the immediate `@mention` path in `handleMessage` ~line 214) are `async` and invoked per
+chunk via `void flush()`. The throttle check plus the `lastEdit`/`replyMessage` updates
+only happen AFTER the awaited `channel.send()`/`message.reply()` resolves, so rapid
+chunks run concurrent flushes that all observe `replyMessage === null` and each send a
+NEW message (`message.reply()` / `channel.send()`), producing multiple bot messages per
+response instead of editing the one sent message.
+
+## Fix (exact)
+Serialize flushes on a promise chain so exactly ONE message is sent per response and all
+later chunks edit it:
+- New shared helper `makeFlusher(sendInitial, throttleMs = 1500)` in
+  `src/stream-flusher.ts`. It owns `buffer`, `lastEdit`, `replyMessage` and a
+  `chain: Promise<void>`; `flush(force?)` enqueues onto the chain, so `replyMessage` is
+  assigned before any queued flush can run and no concurrent caller can observe null.
+  `appendChunk(chunk)` appends + schedules a flush; `fail(error)` appends the error to
+  the SAME message (also serialized); `idle()` exposes the chain for tests.
+- Both call sites in `src/index.ts` use it with identical behavior: pooled path
+  `sendInitial = (content) => channel.send(`${mentions} ${content}`)`, mention path
+  `sendInitial = (content) => message.reply(content)`. `onChunk` -> `appendChunk`,
+  `onComplete` -> `flush(true)`, `onError` -> `fail(error)`.
+- No other behavior change: throttle stays 1500ms, pooling window, mentions, history
+  handling all unchanged.
+
+## Verification
+- G1 (Build): `npm run build` (tsc) exits 0; `npm test` passes, including a NEW
+  regression test in `src/stream-flusher.test.ts`: fake `session.chat` emits 50 chunks
+  synchronously with a fake message whose `reply()` resolves asynchronously -> assert
+  exactly ONE reply/send call, N edit calls on that same message, and final content
+  equals the full buffer; plus pooled `channel.send` path, mid-stream error appended to
+  the SAME message, and default-throttle behavior. The mirrored copy in
+  `src/pooling.test.ts` now uses the shared helper too. Scratch only under /tmp, cleaned.
+- G2 (Code): grep shows both flush sites in `src/index.ts` go through the serialized
+  `makeFlusher` chain; `node --check` via the tsc build.
+- G3 (Manual checklist for the captain): with a test endpoint, stream a long response -
+  exactly one bot message appears and grows via edits; an error mid-stream appends the
+  error to the SAME message.
+
+## Follow-ups
+- Consider exporting `handleMessage`/`processPool` from a side-effect-free module so
+  integration tests can target the real wiring instead of the mirrored copy in
+  `pooling.test.ts`.
+- Consider recording stream errors in the persisted history entry.
