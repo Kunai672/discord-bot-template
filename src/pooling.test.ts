@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { createConversationHistory } from "./conversation-history.js";
+import { makeFlusher } from "./stream-flusher.js";
 import type { Config, HistoryMessage } from "./config.js";
 
 // Mock Discord.js types
@@ -145,49 +146,26 @@ function createPoolingSystem(
     // Send typing indicator
     await channel.sendTyping();
 
-    let buffer = "";
-    let replyMessage: MockMessage | null = null;
     let hasError = false;
 
-    const flush = async (force = false): Promise<void> => {
-      if (!buffer) return;
-
-      try {
-        if (replyMessage) {
-          replyMessage = await replyMessage.edit(buffer);
-        } else {
-          const mentions = messages.map((m) => `<@${m.authorId}>`).join(" ");
-          replyMessage = await channel.send(`${mentions} ${buffer}`);
-        }
-      } catch {
-        // Ignore
-      }
-    };
+    // Use the same shared serialized flusher as src/index.ts so this mirror
+    // exercises the real single-message streaming logic.
+    const mentions = messages.map((m) => `<@${m.authorId}>`).join(" ");
+    const flusher = makeFlusher((content) => channel.send(`${mentions} ${content}`));
 
     session.chat({
       messages: conversationHistory,
       onChunk: (chunk) => {
-        buffer += chunk;
-        void flush();
+        flusher.appendChunk(chunk);
       },
-      onError: async (error) => {
+      onError: (error) => {
         hasError = true;
-        const errorMsg = `❌ Error: ${error.message}`;
-        try {
-          if (replyMessage) {
-            await replyMessage.edit(buffer + "\n\n" + errorMsg);
-          } else {
-            const mentions = messages.map((m) => `<@${m.authorId}>`).join(" ");
-            await channel.send(`${mentions} ${errorMsg}`);
-          }
-        } catch {
-          // Ignore
-        }
+        flusher.fail(error);
       },
-      onComplete: async () => {
+      onComplete: () => {
         if (hasError) return;
-        history.add(userId, channelId, { role: "assistant", content: buffer });
-        await flush(true);
+        history.add(userId, channelId, { role: "assistant", content: flusher.buffer });
+        flusher.flush(true);
       },
     });
   }
@@ -423,11 +401,16 @@ describe("Pooling Logic", () => {
 
     await new Promise((resolve) => setTimeout(resolve, POOL_WINDOW_MS + 100));
 
-    // Check that the sent message mentions the user
+    // Check that exactly one message is sent and it mentions the user
+    // (mentions are on the first send; later edits carry the plain buffer,
+    // same as src/index.ts before the fix).
     const sentMessages = channel._sentMessages;
-    const botReply = sentMessages.find((m) => m.author.id === "bot");
-    assert.ok(botReply);
-    assert.ok(botReply.content.includes(`<@${userId}>`));
+    assert.strictEqual(channel.send.mock.callCount(), 1, "exactly one channel.send per pooled response");
+    assert.strictEqual(sentMessages.length, 1, "exactly one bot message per pooled response");
+    const firstSend = channel.send.mock.calls[0].arguments[0];
+    const firstText = typeof firstSend === "string" ? firstSend : firstSend.content;
+    assert.ok(firstText.includes(`<@${userId}>`), "first send mentions the user");
+    assert.ok(sentMessages[0].content.includes("Hello, world!"), "message grows via edits to full buffer");
 
     history.close();
   });
