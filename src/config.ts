@@ -24,6 +24,8 @@ export interface Config {
   openaiSystemPrompt: string | undefined;
   /** Rate limit: requests per minute per user (optional, default 30). */
   rateLimitRpm: number;
+  /** Maximum messages per conversation (optional, default 20). */
+  maxMessages: number;
 }
 
 function readEnv(name: string): string | undefined {
@@ -68,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
 
   const rateLimitRpm = readEnvNumber("RATE_LIMIT_RPM") ?? 30;
+  const maxMessages = readEnvNumber("MAX_MESSAGES") ?? 20;
 
   return {
     token,
@@ -81,6 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     openaiTemperature: readEnvNumber("OPENAI_TEMPERATURE"),
     openaiSystemPrompt: readEnv("OPENAI_SYSTEM_PROMPT"),
     rateLimitRpm,
+    maxMessages,
   };
 }
 
