@@ -12,7 +12,7 @@ A minimal Discord bot template with OpenAI-compatible API support. Responds to @
 
 ```bash
 # Clone or copy this template
-git clone <your-repo-url>
+git clone https://github.com/Kunai672/discord-bot-template
 cd bot-template
 
 # Install dependencies
@@ -116,13 +116,6 @@ src/
 ├── conversation-history.ts  # In-memory conversation history (per user/channel)
 ├── rate-limiter.ts       # Sliding-window per-user rate limiter
 ```
-
-## Extending
-
-- **Add persistence**: Replace `ConversationHistory` with a database-backed implementation
-- **Add commands**: Re-add slash commands in `src/commands/` and register in `index.ts`
-- **Modify memory**: Adjust `maxMessages` or `maxTokens` in `conversation-history.ts`
-- **Change rate limit algorithm**: Replace `RateLimiter` class in `rate-limiter.ts`
 
 ## License
 
