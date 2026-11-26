@@ -3,6 +3,7 @@ import { config } from "./config.js";
 import { createOpenAISession } from "./openai-session.js";
 import { createConversationHistory } from "./conversation-history.js";
 import { createRateLimiter } from "./rate-limiter.js";
+import { makeFlusher } from "./stream-flusher.js";
 
 const client = new Client({
   intents: [
@@ -83,57 +84,27 @@ async function processPool(key: string): Promise<void> {
   // Send typing indicator once per batch
   await channel.sendTyping();
 
-  let buffer = "";
-  let lastEdit = 0;
-  let replyMessage: Message | null = null;
   let hasError = false;
 
-  const EDIT_THROTTLE_MS = 1500;
-
-  const flush = async (force = false): Promise<void> => {
-    const now = Date.now();
-    if (!force && now - lastEdit < EDIT_THROTTLE_MS) return;
-    if (!buffer) return;
-
-    try {
-      if (replyMessage) {
-        await replyMessage.edit(buffer);
-      } else {
-        // Mention the user(s) in the first reply
-        const mentions = messages.map((m) => `<@${m.authorId}>`).join(" ");
-        replyMessage = await channel.send(`${mentions} ${buffer}`);
-      }
-      lastEdit = now;
-    } catch {
-      // Ignore edit errors
-    }
-  };
+  // Mention the user(s) in the first reply. Flushes are serialized on a
+  // promise chain so exactly ONE message is sent and later chunks edit it.
+  const mentions = messages.map((m) => `<@${m.authorId}>`).join(" ");
+  const flusher = makeFlusher((content) => channel.send(`${mentions} ${content}`));
 
   session.chat({
     messages: conversationHistory,
     onChunk: (chunk) => {
-      buffer += chunk;
-      void flush();
+      flusher.appendChunk(chunk);
     },
-    onError: async (error) => {
+    onError: (error) => {
       hasError = true;
-      const errorMsg = `❌ Error: ${error.message}`;
-      try {
-        if (replyMessage) {
-          await replyMessage.edit(buffer + "\n\n" + errorMsg);
-        } else {
-          const mentions = messages.map((m) => `<@${m.authorId}>`).join(" ");
-          await channel.send(`${mentions} ${errorMsg}`);
-        }
-      } catch {
-        // Ignore
-      }
+      flusher.fail(error);
     },
-    onComplete: async () => {
+    onComplete: () => {
       if (hasError) return;
       // Add single assistant response to history
-      history.add(userId, channelId, { role: "assistant", content: buffer });
-      await flush(true);
+      history.add(userId, channelId, { role: "assistant", content: flusher.buffer });
+      flusher.flush(true);
     },
   });
 }
@@ -204,54 +175,26 @@ async function handleMessage(message: Message): Promise<void> {
   // Get conversation history
   const conversationHistory = history.get(message.author.id, message.channelId);
 
-  let buffer = "";
-  let lastEdit = 0;
-  let replyMessage: Message | null = null;
   let hasError = false;
 
-  const EDIT_THROTTLE_MS = 1500;
-
-  const flush = async (force = false): Promise<void> => {
-    const now = Date.now();
-    if (!force && now - lastEdit < EDIT_THROTTLE_MS) return;
-    if (!buffer) return;
-
-    try {
-      if (replyMessage) {
-        await replyMessage.edit(buffer);
-      } else {
-        replyMessage = await message.reply(buffer);
-      }
-      lastEdit = now;
-    } catch {
-      // Ignore edit errors
-    }
-  };
+  // Flushes are serialized on a promise chain so exactly ONE reply message
+  // is sent and later chunks edit it.
+  const flusher = makeFlusher((content) => message.reply(content));
 
   session.chat({
     messages: conversationHistory,
     onChunk: (chunk) => {
-      buffer += chunk;
-      void flush();
+      flusher.appendChunk(chunk);
     },
-    onError: async (error) => {
+    onError: (error) => {
       hasError = true;
-      const errorMsg = `❌ Error: ${error.message}`;
-      try {
-        if (replyMessage) {
-          await replyMessage.edit(buffer + "\n\n" + errorMsg);
-        } else {
-          await message.reply(errorMsg);
-        }
-      } catch {
-        // Ignore
-      }
+      flusher.fail(error);
     },
-    onComplete: async () => {
+    onComplete: () => {
       if (hasError) return;
       // Add assistant response to history
-      history.add(message.author.id, message.channelId, { role: "assistant", content: buffer });
-      await flush(true);
+      history.add(message.author.id, message.channelId, { role: "assistant", content: flusher.buffer });
+      flusher.flush(true);
     },
   });
 }
