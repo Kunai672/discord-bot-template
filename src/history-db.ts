@@ -15,15 +15,15 @@ export class ConversationHistory {
   private readonly maxTokens: number;
   private readonly maxMessages: number;
 
-  constructor(config: Config) {
+  constructor(config: Config, dbPath?: string) {
     // Rough token estimation: ~4 chars per token
     this.maxTokens = config.openaiMaxTokens ?? 4096;
     this.maxMessages = config.maxMessages ?? 20;
 
-    const dbPath = "data/bot.db";
-    mkdirSync(dirname(fileURLToPath(new URL(dbPath, import.meta.url))), { recursive: true });
+    const resolvedDbPath = dbPath ?? "data/bot.db";
+    mkdirSync(dirname(fileURLToPath(new URL(resolvedDbPath, import.meta.url))), { recursive: true });
 
-    this.db = new DatabaseSync(dbPath);
+    this.db = new DatabaseSync(resolvedDbPath);
     this.initSchema();
   }
 
@@ -119,6 +119,6 @@ export class ConversationHistory {
 }
 
 /** Create a conversation history instance. */
-export function createConversationHistory(config: Config): ConversationHistory {
-  return new ConversationHistory(config);
+export function createConversationHistory(config: Config, dbPath?: string): ConversationHistory {
+  return new ConversationHistory(config, dbPath);
 }
